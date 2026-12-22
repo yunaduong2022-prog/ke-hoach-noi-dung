@@ -22,6 +22,10 @@
       {
         "name": "TIKTOK_VAULT",
         "class_name": "TikTokVault"
+      },
+      {
+        "name": "FACEBOOK_VAULT",
+        "class_name": "FacebookVault"
       }
     ]
   },
@@ -30,6 +34,12 @@
       "tag": "tiktok-v232",
       "new_sqlite_classes": [
         "TikTokVault"
+      ]
+    },
+    {
+      "tag": "facebook-v236",
+      "new_sqlite_classes": [
+        "FacebookVault"
       ]
     }
   ]

@@ -57,7 +57,43 @@ export class TikTokVault {
  if(path==='/disconnect'){const t=await this.storage.get('token');if(t){const {r}=await apiFetch('https://open.tiktokapis.com/v2/oauth/revoke/',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_key:String(e.TIKTOK_CLIENT_KEY).trim(),client_secret:String(e.TIKTOK_CLIENT_SECRET).trim(),token:t.access}).toString()},false);if(!r.ok)return json({error:'Không thu hồi được quyền TikTok. Thử lại hoặc gỡ quyền trong TikTok.'},502);}await this.storage.delete('token');await this.storage.delete('pending');return json({disconnected:true});}
  if(path==='/sync'){let t=await this.storage.get('token');if(!t)return json({error:'Chưa kết nối TikTok. Nhấn Kết nối TikTok.'},409);if(t.expires<Date.now()+120000){const next=await tokenRequest(e,{grant_type:'refresh_token',refresh_token:t.refresh});if(next.openId!==t.openId)throw Error('Sai tài khoản');t=next;await this.storage.put('token',t);}return json(await sync('tiktok',{...e,TIKTOK_ACCESS_TOKEN:t.access,TIKTOK_OPEN_ID:t.openId}));}return json({error:'Not found'},404);
  }}
+const FB_ROOT='https://graph.facebook.com/v27.0';
+const FB_CALLBACK='https://min-workspace-social-v23.yuna-duong2022.workers.dev/api/facebook-personal/callback';
+const FB_SCOPE=['public_profile','user_videos'];
+async function fbGet(path,params={},token=''){
+ const u=new URL(FB_ROOT+path);for(const [k,v] of Object.entries(params))u.searchParams.set(k,String(v));
+ let r,d;try{({r,d}=await apiFetch(u,{headers:token?{Authorization:'Bearer '+token}:{}}))}catch{throw Error('FB_NETWORK')}
+ if(!r.ok||d?.error)throw Error(d?.error?.code===190?'FB_RECONNECT':'FB_API_REJECTED');return d;
+}
+export async function fbReels(token,expected){
+ const profile=await fbGet('/me',{fields:'id,name'},token);if(!profile.id||profile.id!==expected)throw Error('FB_ACCOUNT_MISMATCH');
+ const asOf=now(),posts=[],seen=new Set(),cursors=new Set();let after,complete=false;
+ for(let i=0;i<10;i++){
+  const d=await fbGet('/me/videos',{type:'uploaded',fields:'id,description,created_time,permalink_url,views,likes.limit(0).summary(true),comments.limit(0).summary(true)',limit:25,...(after?{after}:{})},token);
+  if(!Array.isArray(d.data))throw Error('FB_INVALID_DATA');
+  for(const v of d.data){if(!v.id||!v.created_time||typeof v.permalink_url!=='string'||!v.permalink_url)throw Error('FB_INVALID_DATA');let u;try{u=new URL(v.permalink_url,'https://www.facebook.com')}catch{throw Error('FB_INVALID_DATA')}
+   if(u.protocol!=='https:'||!['www.facebook.com','facebook.com','m.facebook.com'].includes(u.hostname)||u.username||u.password)throw Error('FB_INVALID_DATA');
+   if(!/^\/reel\/\d+\/?$/.test(u.pathname))continue; if(seen.has(String(v.id)))continue;seen.add(String(v.id));posts.push(row(v.id,v.created_time,v.description,'https://www.facebook.com'+u.pathname,v.views,v.likes?.summary?.total_count,v.comments?.summary?.total_count,null));}
+  if(!d.paging?.next){complete=true;break}after=d.paging?.cursors?.after;if(!after||cursors.has(after))break;cursors.add(after);
+ }
+ return {provider:'facebook-personal',asOf,followers:null,posts,complete,coverageStart:complete?'2000-01-01':'',openId:profile.id};
+}
+export class FacebookVault {
+ constructor(ctx,env){this.storage=ctx.storage;this.env=env;this.queue=Promise.resolve()}
+ fetch(req){const task=this.queue.then(()=>this.handle(req));this.queue=task.catch(()=>{});return task.catch(err=>json({error:/^FB_[A-Z_]+$/.test(err?.message)?err.message:'FB_WORKER_FAILURE'},502))}
+ async handle(req){const e=this.env,u=new URL(req.url),p=u.pathname;
+ if(p==='/start'){required(e,'FB_APP_ID','FB_APP_SECRET','FB_USER_ID');const state=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');await this.storage.put('pending',{state,expires:Date.now()+600000});const url=new URL('https://www.facebook.com/v27.0/dialog/oauth');url.search=new URLSearchParams({client_id:e.FB_APP_ID,redirect_uri:FB_CALLBACK,state,response_type:'code',scope:FB_SCOPE.join(',')}).toString();return json({url:url.href});}
+ if(p==='/callback'){const pending=await this.storage.get('pending');if(!pending||pending.expires<Date.now()||!await auth(u.searchParams.get('state'),pending.state))return json({error:'FB_STATE_INVALID'},400);await this.storage.delete('pending');if(!u.searchParams.get('code')||u.searchParams.has('error'))return json({error:'FB_CONSENT_DENIED'},400);required(e,'FB_APP_ID','FB_APP_SECRET','FB_USER_ID');const credentials={client_id:e.FB_APP_ID,client_secret:e.FB_APP_SECRET};const short=await fbGet('/oauth/access_token',{...credentials,redirect_uri:FB_CALLBACK,code:u.searchParams.get('code')});if(!short.access_token)throw Error('FB_TOKEN_INVALID');const long=await fbGet('/oauth/access_token',{...credentials,grant_type:'fb_exchange_token',fb_exchange_token:short.access_token});if(!long.access_token||!Number.isFinite(long.expires_in)||long.expires_in<=0)throw Error('FB_TOKEN_INVALID');const profile=await fbGet('/me',{fields:'id'},long.access_token);if(profile.id!==e.FB_USER_ID)throw Error('FB_ACCOUNT_MISMATCH');const perms=await fbGet('/me/permissions',{},long.access_token);if(!FB_SCOPE.every(x=>perms.data?.some(y=>y.permission===x&&y.status==='granted')))throw Error('FB_SCOPE_MISSING');await this.storage.put('token',{access:long.access_token,expires:Date.now()+long.expires_in*1000});return json({connected:true});}
+ if(p==='/sync'){const t=await this.storage.get('token');if(!t||t.expires<=Date.now())return json({error:'FB_RECONNECT'},409);return json(await fbReels(t.access,e.FB_USER_ID));}
+ if(p==='/disconnect'){await this.storage.delete('token');await this.storage.delete('pending');return json({disconnected:true});}return json({error:'FB_NOT_FOUND'},404);
+ }}
+
 export default {async fetch(req,e){const u=new URL(req.url),path=u.pathname,origin=req.headers.get('Origin');const headers={'Access-Control-Allow-Origin':ORIGIN,'Vary':'Origin','Cache-Control':'no-store','Content-Type':'application/json','X-Content-Type-Options':'nosniff'};const reply=(status,data)=>new Response(JSON.stringify(data),{status,headers});const vault=()=>e.TIKTOK_VAULT.get(e.TIKTOK_VAULT.idFromName('workspace-owner'));
+ if(path.startsWith('/api/facebook-personal/')){
+ const action=path.split('/').pop(),fb=()=>e.FACEBOOK_VAULT.get(e.FACEBOOK_VAULT.idFromName('workspace-owner'));
+ if(action==='callback'&&req.method==='GET'){let status=502,code='FB_WORKER_FAILURE';try{const r=await fb().fetch('https://internal/callback'+u.search);status=r.status;const d=await r.json();code=/^FB_[A-Z_]+$/.test(d.error||'')?d.error:'FB_WORKER_FAILURE'}catch{}return new Response(status===200?'Facebook connected. Return to MIN Workspace and click Sync.':'Facebook connection failed: '+code,{status,headers:{'Content-Type':'text/plain','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})}
+ if(origin!==ORIGIN)return reply(403,{error:'Origin không được phép'});if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type'}});if(req.method!=='POST')return reply(405,{error:'Chỉ POST'});if(!await auth((req.headers.get('Authorization')||'').replace(/^Bearer /,''),e.WORKSPACE_TOKEN))return reply(401,{error:'Mã truy cập không hợp lệ'});if(!['start','sync','disconnect'].includes(action))return reply(404,{error:'Không tìm thấy API'});if(!e.FACEBOOK_VAULT||!e.SOCIAL_RATE_LIMITER)return reply(503,{error:'Chưa cấu hình Facebook Worker'});try{if(!(await e.SOCIAL_RATE_LIMITER.limit({key:'facebook-personal'})).success)return reply(429,{error:'Quá giới hạn yêu cầu'});const r=await fb().fetch('https://internal/'+action,{method:'POST'});return reply(r.status,await r.json())}catch{return reply(502,{error:'FB_WORKER_FAILURE'})}
+ }
  if(path==='/api/tiktok/callback'&&req.method==='GET'){
  const safeHeaders={'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
  const finish=(status,code)=>new Response(status===200?'TikTok connected. Return to MIN Workspace and click Sync.':'TikTok connection failed. Diagnostic V2.3.4: '+code+'. Return to MIN Workspace and reconnect.',{status,headers:safeHeaders});

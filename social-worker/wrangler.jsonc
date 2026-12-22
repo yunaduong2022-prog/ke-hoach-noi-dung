@@ -1,0 +1,1 @@
+{"name":"min-workspace-social-v23","main":"worker.mjs","compatibility_date":"2026-12-01","workers_dev":true,"preview_urls":false,"ratelimits":[{"name":"SOCIAL_RATE_LIMITER","namespace_id":"23001222","simple":{"limit":5,"period":60}}],"observability":{"enabled":false}}

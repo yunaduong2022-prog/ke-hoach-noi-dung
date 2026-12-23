@@ -42,5 +42,17 @@
         "FacebookVault"
       ]
     }
+  ],
+  "triggers": {
+    "crons": [
+      "0,2,4,6,8,10,15,17,19,21,23,25 0,5,14 * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "SOCIAL_DB",
+      "database_name": "min-workspace-social-history",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
   ]
 }

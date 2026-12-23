@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import worker,{scheduledSocial} from '../social-worker/worker.mjs';
+const token='a'.repeat(64),origin='https://yunaduong2022-prog.github.io';
+const saved=[],status=[];const db={prepare(sql){return {bind(...args){return {async run(){if(sql.startsWith('INSERT OR IGNORE'))saved.push(args);if(sql.startsWith('INSERT INTO social_status'))status.push(args);},async first(){return null},async all(){return {results:[]}}}}}}};
+const ns={idFromName:x=>x,get:()=>({fetch:async()=>new Response(JSON.stringify({provider:'tiktok',asOf:'2026-12-23',followers:0,posts:[],complete:true,coverageStart:'2000-01-01'}))})};
+const env={SOCIAL_DB:db,WORKSPACE_TOKEN:token,TIKTOK_VAULT:ns};
+const cron='0,2,4,6,8,10,15,17,19,21,23,25 0,5,14 * * *';const at=m=>Date.UTC(2026,11,23,0,m);
+await scheduledSocial({cron,scheduledTime:at(0)},env);assert.equal(saved.length,1);assert.equal(saved[0][0],'tiktok');assert.equal(JSON.parse(saved[0][4]).followers,0);
+for(const m of [2,4,6,8,10])await assert.rejects(scheduledSocial({cron,scheduledTime:at(m)},env),/CLOUD_SYNC_FAILED/);
+assert.equal(status.length,6);assert.equal(status.filter(x=>x[2]===0).length,5);
+await assert.rejects(scheduledSocial({cron,scheduledTime:at(17)},env),/CLOUD_SYNC_FAILED/);assert.equal(status.length,7);
+await assert.rejects(scheduledSocial({cron:'wrong',scheduledTime:at(0)},env),/CLOUD_CONFIG_MISSING/);
+const req=(auth,orig=origin)=>new Request('https://worker.test/api/social/cloud',{method:'POST',headers:{Origin:orig,Authorization:'Bearer '+auth}});assert.equal((await worker.fetch(req('bad'),env)).status,401);assert.equal((await worker.fetch(req(token,'https://evil.test'),env)).status,403);const r=await worker.fetch(req(token),env);assert.equal(r.status,200);assert.equal((await r.json()).snapshots.length,6);console.log('Cloud schedule, isolation, zero, authentication: PASS');

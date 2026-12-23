@@ -1,0 +1,14 @@
+name: MIN Workspace V2.6.0 Skills Validation
+on: [push, pull_request]
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          for test in tests/validate*.cjs tests/validate*.mjs; do
+            node "$test" || exit 1
+          done

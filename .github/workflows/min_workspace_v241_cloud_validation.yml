@@ -1,0 +1,11 @@
+name: V2.4.1 Cloud validation
+on: [push, pull_request]
+jobs:
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tests/validate-cloud.mjs

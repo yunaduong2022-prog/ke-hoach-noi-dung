@@ -27,33 +27,36 @@ else if(provider==='instagram'||provider==='threads'){return await socialMetaAna
 else throw Error('Kênh không hỗ trợ API trong bản này');
 // Only certify the week when the entire returned public list is exhausted. No inference from missing pages.
 if(complete)coverageStart='2000-01-01';return {provider,asOf,followers,posts,complete,coverageStart};}
-// Read-only Instagram Login / Threads API. Bound pagination and insights requests.
+// Read-only Instagram Unified Login / Threads API. Bound pagination and insights requests.
 function insightValue(d,name){const v=d?.data?.find(x=>x.name===name);return number(v?.total_value?.value??v?.values?.at(-1)?.value);}
 function metaUsername(v){const u=String(v||'').trim().replace(/^@/,'').toLowerCase();if(!/^[a-z0-9._]{1,30}$/.test(u))throw Error('Sai tên tài khoản đã cấu hình');return u;}
 export async function socialMetaAnalytics(provider,e){
  const ig=provider==='instagram';if(!ig&&provider!=='threads')throw Error('Kênh không hỗ trợ');
- required(e,...(ig?['IG_USER_ID','IG_ACCESS_TOKEN','IG_USERNAME']:['THREADS_ACCESS_TOKEN','THREADS_USERNAME']));
- const token=String(ig?e.IG_ACCESS_TOKEN:e.THREADS_ACCESS_TOKEN).trim(),expected=metaUsername(ig?e.IG_USERNAME:e.THREADS_USERNAME),root=ig?'https://graph.instagram.com/v27.0':'https://graph.threads.net/v1.0';
+ required(e,...(ig?['INSTAGRAM_USER_ID','INSTAGRAM_ACCESS_TOKEN','INSTAGRAM_USERNAME']:['THREADS_ACCESS_TOKEN','THREADS_USERNAME']));
+ const token=String(ig?e.INSTAGRAM_ACCESS_TOKEN:e.THREADS_ACCESS_TOKEN).trim(),expected=metaUsername(ig?e.INSTAGRAM_USERNAME:e.THREADS_USERNAME),root=ig?'https://graph.facebook.com/v27.0':'https://graph.threads.net/v1.0';
  const get=(path,params={})=>call(root+path,params,token);
- const profile=await get('/me',{fields:ig?'id,user_id,username,followers_count':'id,username'});
- if(!profile.id||metaUsername(profile.username)!==expected||ig&&![String(profile.id),String(profile.user_id)].includes(String(e.IG_USER_ID)))throw Error('Sai tài khoản '+provider);
+ const profile=await get(ig?'/'+id(String(e.INSTAGRAM_USER_ID)):'/me',{fields:ig?'id,username,name,followers_count,follows_count,media_count':'id,username'});
+ if(!profile.id||metaUsername(profile.username)!==expected||ig&&String(profile.id)!==String(e.INSTAGRAM_USER_ID))throw Error('Sai tài khoản '+provider);
  const accountId=id(String(profile.id)),posts=[],seen=new Set(),cursors=new Set();let after,complete=false,followers=number(profile.followers_count);
+ let reachDaily=null;
+ if(ig){try{const d=await get('/'+accountId+'/insights',{metric:'reach',period:'day'});const v=d?.data?.find(x=>x.name==='reach')?.values;const latest=Array.isArray(v)?v.filter(x=>typeof x.end_time==='string'&&Number.isFinite(Date.parse(x.end_time))).sort((a,b)=>Date.parse(b.end_time)-Date.parse(a.end_time))[0]:null;if(latest&&number(latest.value)!==null)reachDaily={value:number(latest.value),endTime:new Date(latest.end_time).toISOString()};}catch{}}
  if(!ig){try{followers=insightValue(await get('/me/threads_insights',{metric:'followers_count'}),'followers_count')}catch{}}
  for(let i=0;i<8;i++){
-  const d=await get(ig?'/'+id(String(e.IG_USER_ID))+'/media':'/me/threads',{fields:ig?'id,caption,timestamp,permalink,like_count,comments_count':'id,text,timestamp,permalink',limit:50,...(after?{after}:{})});
+  const d=await get(ig?'/'+id(String(e.INSTAGRAM_USER_ID))+'/media':'/me/threads',{fields:ig?'id,caption,media_type,timestamp,permalink,like_count,comments_count':'id,text,timestamp,permalink',limit:50,...(after?{after}:{})});
   if(!Array.isArray(d.data))throw Error('Không có danh sách bài hợp lệ');
-  for(const v of d.data){if(!v.id||!v.timestamp)throw Error('Không có ngày hoặc ID bài hợp lệ');const key=id(String(v.id));if(seen.has(key))continue;seen.add(key);posts.push(row(key,v.timestamp,ig?v.caption:v.text,v.permalink,null,v.like_count,v.comments_count,null));}
+  for(const v of d.data){if(!v.id||!v.timestamp)throw Error('Không có ngày hoặc ID bài hợp lệ');const key=id(String(v.id));if(seen.has(key))continue;seen.add(key);const post=row(key,v.timestamp,ig?v.caption:v.text,v.permalink,null,v.like_count,v.comments_count,null);if(ig){post.mediaType=String(v.media_type||'');post.reach=null;}posts.push(post);}
   if(!d.paging?.next){complete=true;break}after=d.paging?.cursors?.after;if(!after||cursors.has(after))break;cursors.add(after);
  }
  // Insights for the 15 latest posts; older posts remain available for KPI with unknown metrics.
  posts.sort((a,b)=>b.date.localeCompare(a.date));let insightCount=0;
  for(const p of posts.slice(0,15)){
-  try{const d=await get('/'+id(p.id)+'/insights',{metric:ig?'views,shares':'views,likes,replies,shares'});p.views=insightValue(d,'views');p.shares=insightValue(d,'shares');if(!ig){p.likes=insightValue(d,'likes');p.comments=insightValue(d,'replies');}if(p.views!==null)insightCount++;}catch{
+  try{const d=await get('/'+id(p.id)+'/insights',{metric:ig?'views,shares,reach':'views,likes,replies,shares'});p.views=insightValue(d,'views');p.shares=insightValue(d,'shares');if(ig)p.reach=insightValue(d,'reach');if(!ig){p.likes=insightValue(d,'likes');p.comments=insightValue(d,'replies');}if(p.views!==null)insightCount++;}catch{
    // Unsupported metric combinations must not erase basic post data. Try views alone.
    try{const d=await get('/'+id(p.id)+'/insights',{metric:'views'});p.views=insightValue(d,'views');if(p.views!==null)insightCount++;}catch{}
+   if(ig){for(const metric of ['shares','reach']){try{p[metric]=insightValue(await get('/'+id(p.id)+'/insights',{metric}),metric);}catch{}}}
   }
  }
- return {provider,asOf:now(),followers,posts,complete,coverageStart:complete?'2000-01-01':'',openId:accountId,username:expected,insightCount};
+ return {provider,asOf:now(),followers,posts,complete,coverageStart:complete?'2000-01-01':'',openId:accountId,username:expected,insightCount,...(ig?{reachDaily}:{})};
 }
 const hex=/^[a-f0-9]{64}$/i;
 async function auth(a,b){if(!hex.test(a||'')||!hex.test(b||''))return false;const enc=new TextEncoder(),[x,y]=await Promise.all([a,b].map(v=>crypto.subtle.digest('SHA-256',enc.encode(v))));let diff=0;const xx=new Uint8Array(x),yy=new Uint8Array(y);for(let i=0;i<xx.length;i++)diff|=xx[i]^yy[i];return diff===0;}
